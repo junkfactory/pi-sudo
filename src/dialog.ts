@@ -545,7 +545,15 @@ export async function askApproval(
         },
       });
     },
-    OVERLAY,
+    {
+      ...OVERLAY,
+      // Terminals with program status (OSC 7501) show this as a pending
+      // permission request while the approval dialog waits.
+      blocked: {
+        kind: "permission",
+        message: `sudo approval needed: ${command.split("\n", 1)[0]}`,
+      },
+    },
   );
 }
 
@@ -722,7 +730,13 @@ export async function askEscalationConfirm(ctx: ExtensionContext): Promise<Escal
         },
       });
     },
-    // Same placement as the approval dialog, so the two screens do not jump.
-    OVERLAY,
+    {
+      // Same placement as the approval dialog, so the two screens do not jump.
+      ...OVERLAY,
+      blocked: {
+        kind: "permission",
+        message: "Grant lasting sudo privilege change?",
+      },
+    },
   );
 }
