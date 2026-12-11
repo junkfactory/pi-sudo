@@ -12,6 +12,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import extension, {
   authWaitText,
+  escalationReason,
   isEscalation,
   needsSudoApproval,
   pathTokens,
@@ -213,7 +214,7 @@ function executeTool(
 function realizeDialog(capture: DialogCapture): ApprovalDialog {
   const tui = { terminal: { rows: 40 }, requestRender() {} };
   const theme = { fg: (_color: string, text: string) => text };
-  return capture(tui, theme, {}, () => {}) as ApprovalDialog;
+  return capture(tui, theme, { getKeys: () => [] }, () => {}) as ApprovalDialog;
 }
 
 /** The rendered dialog text, checked for the reader-hint wording. */
@@ -387,6 +388,37 @@ describe("isEscalation", () => {
       "ls /root",
       "systemctl status nginx",
     ]) {
+      assert.equal(isEscalation(command), false, command);
+    }
+  });
+});
+
+describe("escalationReason", () => {
+  it("names the rule that matched, so the dialog can say which one", () => {
+    const cases: [string, string][] = [
+      ["cat /etc/sudoers", "edits sudoers rules"],
+      ["visudo", "edits sudoers rules"],
+      ["sed -i s/a/b/ /etc/pam.d/sudo", "edits PAM rules"],
+      ["cat /etc/shadow", "edits account files"],
+      ["useradd mallory", "changes accounts"],
+      ["chmod 4755 /usr/bin/x", "sets a SUID or SGID bit"],
+      ["setcap cap_setuid+ep /usr/bin/x", "changes file ownership, ACLs or capabilities"],
+      ["dd if=/dev/zero of=/dev/sda", "overwrites a device or file"],
+      ["truncate -s0 /var/log/x", "destroys file contents"],
+      ["sed -i s/a/b/ /tmp/x", "rewrites a file in place"],
+      ["cp /tmp/motd /etc/motd", "writes under /etc"],
+      ["echo hi > /etc/motd", "writes under /etc"],
+      ["mkdir -p /root/x", "writes under /etc or /root"],
+    ];
+    for (const [command, reason] of cases) {
+      assert.equal(escalationReason(command), reason, command);
+      assert.equal(isEscalation(command), true, command);
+    }
+  });
+
+  it("returns undefined for what the gate leaves alone", () => {
+    for (const command of ["id", "apt-get update", "cat /etc/hosts", "ls /root"]) {
+      assert.equal(escalationReason(command), undefined, command);
       assert.equal(isEscalation(command), false, command);
     }
   });

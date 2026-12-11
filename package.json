@@ -1,11 +1,15 @@
 {
   "name": "pi-sudo",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "extensions": ["./extensions/index.ts"]
+    "extensions": [
+      "./extensions/index.ts"
+    ]
   },
   "scripts": {
     "check": "tsc --noEmit",
@@ -17,8 +21,8 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.9.1",
+    "@earendil-works/pi-tui": "1.9.1",
     "typebox": "^1.4.7",
     "jiti": "^2.7.0",
     "typescript": "^5.7.0",

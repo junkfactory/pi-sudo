@@ -24,8 +24,8 @@ const DENIAL_PLACEHOLDER = "enter reason for denial (optional)";
 // footer carries the requirement instead, so there is nothing to choose yet.
 const HINT_READ =
   "You must read the full command to make a decision: scroll to the bottom.";
-const HINT_READ_KEYS = "shift+↑↓ scroll · PgUp/PgDn · End · esc deny";
-const HINT_KEYS = "↑↓ navigate · enter confirm · esc deny";
+/** Scrolling keys, which carry no keybinding of their own. */
+const HINT_SCROLL_KEYS = "shift+↑↓ scroll · PgUp/PgDn · End";
 
 /** Columns taken by the frame itself: "│ " + " │". */
 const FRAME_CHROME = 4;
@@ -61,8 +61,8 @@ function frameRow(content: string, width: number): string {
 }
 
 /** "╭─ title ─…─╮": chrome is 5 columns, the rest is dashes up to the corner. */
-function topRule(theme: DialogTheme, width: number): string {
-  const title = truncateToWidth(theme.fg("accent", TITLE), Math.max(1, width - 6));
+function topRule(theme: DialogTheme, width: number, titleText: string = TITLE): string {
+  const title = truncateToWidth(theme.fg("accent", titleText), Math.max(1, width - 6));
   const dashes = Math.max(1, width - visibleWidth(title) - 5);
   return truncateToWidth(`╭─ ${title} ${"─".repeat(dashes)}╮`, width);
 }
@@ -132,6 +132,7 @@ export interface ApprovalDialogOptions {
   theme: DialogTheme;
   done: (result: ApprovalOutcome) => void;
   requestRender?: () => void;
+  keys?: DialogKeys;
 }
 
 /**
@@ -154,6 +155,7 @@ export class ApprovalDialog implements Component, Focusable {
   readonly #warm: boolean;
   readonly #fingerprint: boolean;
   readonly #rows: number | undefined;
+  readonly #keys: DialogKeys;
   readonly #note = new Input({
     prompt: "[ ",
     placeholder: DENIAL_PLACEHOLDER,
@@ -180,6 +182,7 @@ export class ApprovalDialog implements Component, Focusable {
     this.#warm = options.warm;
     this.#fingerprint = options.fingerprint ?? false;
     this.#rows = options.rows;
+    this.#keys = options.keys ?? DEFAULT_DIALOG_KEYS;
     this.#reasonText = sanitizeForDisplay(options.reason);
     this.#errorText =
       options.errorText === undefined ? undefined : sanitizeForDisplay(options.errorText);
@@ -286,7 +289,9 @@ export class ApprovalDialog implements Component, Focusable {
       lines.push(...hint.map((line) => frameRow(`${COMMAND_INDENT}${line}`, width)));
       for (let row = 0; row < pad; row += 1) lines.push(frameRow("", width));
       for (let row = 0; row < extraRows; row += 1) lines.push(frameRow("", width));
-      lines.push(frameRow(theme.fg("dim", `${HINT_READ_KEYS}${range}`), width));
+      lines.push(
+        frameRow(theme.fg("dim", `${HINT_SCROLL_KEYS} · ${this.#keys.cancel} deny${range}`), width),
+      );
     } else {
       lines.push(...this.#optionLines(inner).map((line) => frameRow(line, width)));
       // A warm ticket makes sudo ignore any typed password, so no block at all.
@@ -305,7 +310,7 @@ export class ApprovalDialog implements Component, Focusable {
       }
       // A blank row keeps the footer from crowding the options.
       lines.push(frameRow("", width));
-      lines.push(frameRow(theme.fg("dim", `${HINT_KEYS}${range}`), width));
+      lines.push(frameRow(theme.fg("dim", `${approvalHint(this.#keys)}${range}`), width));
     }
     lines.push(bottomRule(width));
     return lines;
@@ -530,7 +535,7 @@ export async function askApproval(
   options: { warm?: boolean; errorText?: string; fingerprint?: boolean } = {},
 ): Promise<ApprovalOutcome> {
   return ctx.ui.custom<ApprovalOutcome>(
-    (tui, theme, _keybindings, done) => {
+    (tui, theme, keybindings, done) => {
       return new ApprovalDialog({
         command,
         reason,
@@ -539,6 +544,7 @@ export async function askApproval(
         fingerprint: options.fingerprint,
         rows: overlayRows(tui),
         theme,
+        keys: dialogKeys(keybindings),
         done,
         requestRender: () => {
           tui.requestRender();
@@ -558,14 +564,92 @@ export async function askApproval(
 }
 
 /** Escalation confirmation shown before the password dialog. */
-const ESCALATION_TITLE = "\u03c0 sudo: lasting privilege change";
-const ESCALATION_WARNING =
-  "This command can grant lasting root privilege (sudoers, PAM, account files, SUID/ACL/capability changes, or /etc and /root writes).";
+const ESCALATION_TITLE = "\u03c0 sudo · lasting privilege change";
 const ESCALATION_QUESTION = "Run it anyway?";
 const NOTE_PLACEHOLDER = "optional note for the model";
-const HINT_APPROVE = "Enter confirms · Esc denies · → or Tab writes a note";
-const HINT_DECLINE = "Enter declines with note · Tab back to Yes · Esc declines";
+/** Columns the warning and the question wrap at, however wide the overlay is. */
+const BODY_MEASURE = 72;
 const MAX_NOTE_LENGTH = 500;
+
+/** Display form of a key identifier: `pageUp` reads better as `pgup`. */
+const KEY_LABELS: Record<string, string> = {
+  return: "enter",
+  escape: "esc",
+  up: "↑",
+  down: "↓",
+  left: "←",
+  right: "→",
+  pageUp: "pgup",
+  pageDown: "pgdn",
+  delete: "del",
+};
+
+export function keyLabel(keyId: string): string {
+  const parts = keyId.split("+");
+  const key = parts.pop() ?? keyId;
+  return [...parts, KEY_LABELS[key] ?? key].join("+");
+}
+
+/** The two resolved keys the dialogs name in their footer hints. */
+export interface DialogKeys {
+  readonly confirm: string;
+  readonly cancel: string;
+  readonly up: string;
+  readonly down: string;
+  readonly left: string;
+  readonly right: string;
+}
+
+export const DEFAULT_DIALOG_KEYS: DialogKeys = {
+  confirm: "enter",
+  cancel: "esc",
+  up: "↑",
+  down: "↓",
+  left: "←",
+  right: "→",
+};
+
+type DialogKeybinding =
+  | "tui.select.confirm"
+  | "tui.select.cancel"
+  | "tui.select.up"
+  | "tui.select.down"
+  | "tui.editor.cursorLeft"
+  | "tui.editor.cursorRight";
+
+/**
+ * Name the footer keys from the user's keybindings instead of hardcoding them,
+ * so a remapped `keybindings.json` reads correctly. The defaults are `enter`,
+ * `esc`, `↑` and `↓` when a binding has no key at all.
+ */
+export function dialogKeys(keybindings: {
+  getKeys(binding: DialogKeybinding): string[];
+}): DialogKeys {
+  const key = (binding: DialogKeybinding, fallback: string): string => {
+    const [first] = keybindings.getKeys(binding);
+    return first === undefined ? fallback : keyLabel(first);
+  };
+  return {
+    confirm: key("tui.select.confirm", "enter"),
+    cancel: key("tui.select.cancel", "esc"),
+    up: key("tui.select.up", "↑"),
+    down: key("tui.select.down", "↓"),
+    left: key("tui.editor.cursorLeft", "←"),
+    right: key("tui.editor.cursorRight", "→"),
+  };
+}
+
+/** The approval footer: navigation, confirmation, and the denial key. */
+export function approvalHint(keys: DialogKeys): string {
+  return `${keys.up}${keys.down} navigate · ${keys.confirm} confirm · ${keys.cancel} deny`;
+}
+
+export function escalationHints(keys: DialogKeys): { approve: string; decline: string } {
+  return {
+    approve: approvalHint(keys),
+    decline: `${keys.up}${keys.down} navigate · ${keys.left}${keys.right} edit note · ${keys.confirm} declines · ${keys.cancel} denies`,
+  };
+}
 
 export interface EscalationAnswer {
   approved: boolean;
@@ -575,21 +659,29 @@ export interface EscalationAnswer {
 
 export interface EscalationDialogOptions {
   theme: DialogTheme;
+  /** What the command does that can leave lasting root privilege behind. */
+  reason: string;
   done: (answer: EscalationAnswer) => void;
   requestRender?: () => void;
+  keys?: DialogKeys;
 }
 
 /**
  * One confirmation screen for a command that can leave lasting root privilege
- * behind. The options are stacked, Yes is preselected, and the note field hangs
- * off the No line and only appears once No is selected. It also only takes
- * keystrokes then, so a note can never ride along with an approval. Enter
- * confirms the highlighted option; Esc denies without a note.
+ * behind: the same bordered frame as the approval dialog, the risk the command
+ * was caught by, then the question. The options are stacked, Yes is
+ * preselected, and the note field hangs off the No line and only appears once
+ * No is selected. It also only takes keystrokes then, so a note can never ride
+ * along with an approval. Up and down move between the two options, left and
+ * right move the note's cursor once No is selected, Enter confirms the
+ * highlighted option, and Esc denies without a note.
  */
 export class EscalationDialog implements Component, Focusable {
   readonly #theme: DialogTheme;
+  readonly #reason: string;
   readonly #done: (answer: EscalationAnswer) => void;
   readonly #requestRender: () => void;
+  readonly #keys: DialogKeys;
   readonly #input = new Input({ prompt: "[ ", placeholder: NOTE_PLACEHOLDER });
   #selected = 0;
   #focused = true;
@@ -597,8 +689,10 @@ export class EscalationDialog implements Component, Focusable {
 
   constructor(options: EscalationDialogOptions) {
     this.#theme = options.theme;
+    this.#reason = options.reason;
     this.#done = options.done;
     this.#requestRender = options.requestRender ?? (() => {});
+    this.#keys = options.keys ?? DEFAULT_DIALOG_KEYS;
     this.#syncInput();
   }
 
@@ -615,21 +709,33 @@ export class EscalationDialog implements Component, Focusable {
 
   render(width: number): string[] {
     const theme = this.#theme;
-    const lines = [
-      truncateToWidth(theme.fg("accent", ESCALATION_TITLE), width),
-      ...wrapTextWithAnsi(
-        theme.fg("error", `${ESCALATION_WARNING} ${ESCALATION_QUESTION}`),
-        width,
+    const inner = innerWidth(width);
+    const body = Math.max(MIN_INNER, inner - COMMAND_INDENT.length);
+    const measure = Math.min(body, BODY_MEASURE);
+    const wrap = (text: string): string[] =>
+      wrapTextWithAnsi(text, measure).map((line) => frameRow(`${COMMAND_INDENT}${line}`, width));
+    const lines: string[] = [topRule(theme, width, ESCALATION_TITLE)];
+    lines.push(frameRow("", width));
+    lines.push(
+      ...wrap(
+        theme.fg("error", `This command ${this.#reason}, which can grant lasting root privilege.`),
       ),
-      "",
-      truncateToWidth(this.#yesLine(), width),
-      truncateToWidth(this.#noLine(width), width),
-      "",
-      truncateToWidth(
-        theme.fg("dim", this.#selected === 1 ? HINT_DECLINE : HINT_APPROVE),
-        width,
-      ),
-    ];
+    );
+    lines.push(frameRow("", width));
+    lines.push(...wrap(ESCALATION_QUESTION));
+    lines.push(frameRow("", width));
+    lines.push(divider(width));
+    lines.push(frameRow(this.#yesLine(), width));
+    lines.push(frameRow(this.#noLine(inner), width));
+    lines.push(frameRow("", width));
+    const hints = escalationHints(this.#keys);
+    const hint = this.#selected === 1 ? hints.decline : hints.approve;
+    // Wrapped, not truncated: on a narrow overlay the footer is the only place
+    // that says what the keys do, so it must survive intact.
+    for (const row of wrapTextWithAnsi(theme.fg("dim", hint), inner)) {
+      lines.push(frameRow(row, width));
+    }
+    lines.push(bottomRule(width));
     return lines;
   }
 
@@ -643,15 +749,18 @@ export class EscalationDialog implements Component, Focusable {
       this.#finish(this.#selected === 0, true);
       return;
     }
-    if (matchesKey(data, Key.tab) || matchesKey(data, "shift+tab")) {
+    // No Tab in either screen: swallowing it here keeps it from landing in the
+    // note as whitespace and keeps one keymap across both dialogs.
+    if (matchesKey(data, Key.tab) || matchesKey(data, "shift+tab")) return;
+    // Same navigation as the approval dialog: up and down move between the
+    // options. Left and right stay with the note once No is selected, so its
+    // cursor still works; on Yes they do nothing.
+    if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
       this.#select(this.#selected === 0 ? 1 : 0);
       return;
     }
-    if (this.#selected === 0) {
-      if (matchesKey(data, Key.right) || matchesKey(data, Key.down)) this.#select(1);
-      return;
-    }
-    // No is selected: every other key edits the note.
+    if (this.#selected === 0) return; // Yes takes nothing else.
+    // No is selected: every other key, left and right included, edits the note.
     this.#input.handleInput(data);
     this.invalidate();
   }
@@ -719,11 +828,16 @@ export function createEscalationDialog(options: EscalationDialogOptions): Escala
 }
 
 /** Ask whether a lasting-privilege command should run, with an optional note. */
-export async function askEscalationConfirm(ctx: ExtensionContext): Promise<EscalationAnswer> {
+export async function askEscalationConfirm(
+  ctx: ExtensionContext,
+  reason: string,
+): Promise<EscalationAnswer> {
   return ctx.ui.custom<EscalationAnswer>(
-    (tui, theme, _keybindings, done) => {
+    (tui, theme, keybindings, done) => {
       return new EscalationDialog({
         theme,
+        reason,
+        keys: dialogKeys(keybindings),
         done,
         requestRender: () => {
           tui.requestRender();

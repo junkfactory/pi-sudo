@@ -1,4 +1,12 @@
-import { CURSOR_MARKER, renderFakeCursor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  CURSOR_MARKER,
+  decodePrintableKey,
+  Key,
+  matchesKey,
+  renderFakeCursor,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import type { Component, Focusable } from "@earendil-works/pi-tui";
 
 export const PASSWORD_PROMPT = "Password: ";
@@ -128,8 +136,24 @@ export class PasswordField implements Component, Focusable {
           i = input.length;
           break;
         }
-        if (input.startsWith(PASTE_START, i)) this.#pasting = true;
-        else if (input.startsWith(PASTE_END, i)) this.#pasting = false;
+        const sequence = input.slice(i, i + seq.length);
+        if (sequence === PASTE_START) {
+          this.#pasting = true;
+        } else if (sequence === PASTE_END) {
+          this.#pasting = false;
+        } else if (matchesKey(sequence, Key.backspace) || matchesKey(sequence, "shift+backspace")) {
+          flushText();
+          this.#dropLastSequence();
+        } else {
+          // Kitty CSI-u and xterm modifyOtherKeys report printable keys with the
+          // modifiers held, so a Shift-typed character arrives as an escape
+          // sequence. Decode it, or it would be dropped from the secret.
+          const printable = decodePrintableKey(sequence);
+          if (printable !== undefined) {
+            flushText();
+            text += printable;
+          }
+        }
         i += seq.length; // other escape sequences (arrows, home, ...) are ignored
         continue;
       }

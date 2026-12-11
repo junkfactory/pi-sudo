@@ -46,29 +46,33 @@ A wrong password reopens the dialog with sudo's error, up to three attempts; onl
 
 ### Escalation confirmation
 
-Commands that can leave lasting root privilege behind get one extra confirmation before the password dialog:
+Commands that can leave lasting root privilege behind get one extra confirmation before the password dialog. It is drawn in the same frame as the approval screen, and it names the rule the command was caught by, so you read what is being asked instead of a list of everything the gate covers:
 
 ```text
-π sudo: lasting privilege change
-This command can grant lasting root privilege (sudoers, PAM, account files,
-SUID/ACL/capability changes, or /etc and /root writes). Run it anyway?
-
-→ Yes
-  No
-
-Enter confirms · Esc denies · → or Tab writes a note
+╭─ π sudo · lasting privilege change ──────────────╮
+│                                                  │
+│   This command edits sudoers rules, which can    │
+│   grant lasting root privilege.                  │
+│                                                  │
+│   Run it anyway?                                 │
+│                                                  │
+├──────────────────────────────────────────────────┤
+│ → Yes                                            │
+│   No                                             │
+│                                                  │
+│ ↑↓ navigate · enter confirm · esc deny           │
+╰──────────────────────────────────────────────────╯
 ```
 
-`Yes` is preselected. Select `No` and a note field appears on that line:
+`Yes` is preselected. `↑/↓` move between the options, exactly as in the approval dialog, and there is no Tab in either screen. Select `No` and a note field appears on that line, where `←/→` move its cursor:
 
 ```text
-  Yes
-→ No  [ why does /opt/app need root? ]
-
-Enter declines with note · Tab back to Yes · Esc declines
+│ → No  [ why does /opt/app need root? ]
+│ ↑↓ navigate · ←→ edit note · enter declines ·
+│ esc denies
 ```
 
-The note only reaches the model when you decline with it, as `The user added: …` after the standard denial text. It is stripped of control and format characters, collapsed to one line, and capped at 500 characters. Esc denies without a note. The patterns cover sudoers, PAM, account files and account commands, SUID/ACL/capability changes, destructive file changes, and non-read-only commands carrying paths under `/etc` or `/root`.
+The note only reaches the model when you decline with it, as `The user added: …` after the standard denial text. It is stripped of control and format characters, collapsed to one line, and capped at 500 characters. Esc denies without a note. Each rule carries its own label: sudoers and `visudo` edits, PAM rules, account files and account commands, SUID/SGID bits, ownership, ACL and capability changes, destructive file changes, in-place rewrites, and `/etc` writes; non-read-only commands carrying paths under `/etc` or `/root` fall back to `writes under /etc or /root`. The body is indented and wrapped to a readable measure instead of the full overlay width, so the risk reads the same on a narrow terminal and a wide one, and the footer names your own keys from `keybindings.json`.
 
 ### Approval and sudo's ticket
 

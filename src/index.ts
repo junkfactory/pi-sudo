@@ -103,19 +103,31 @@ const NUMBER = /^\d+[A-Za-z]*$/;
 const READ_ONLY_COMMAND =
   /^\s*(?:cat|bat|ls|grep|rg|find|less|more|head|tail|stat|file|diff|wc|tree|sha\d+sum|md5sum|realpath|readlink|getfacl|lsattr|systemctl\s+status|journalctl|id|whoami)\b/;
 
-const ESCALATION_PATTERNS: readonly RegExp[] = [
-  /\bsudoers\b/,
-  /\bpam\.d\b/,
-  /\/etc\/(?:passwd|shadow|group|gshadow)\b/,
-  /\bvisudo\b/,
-  /\b(?:passwd|useradd|usermod|userdel|groupadd|groupdel|gpasswd|chage)\b/,
-  /\bchmod\b[^;&|]*(?:\+s|\bu\+s\b|\b4[0-7]{3}\b)/,
-  /\b(?:chown|setfacl|setcap|chattr)\b/,
-  /\bdd\b[^;&|]*\bof=/,
-  /\b(?:truncate|shred)\b/,
-  /\bsed\b[^;&|]*\s-i/,
-  /\b(?:tee|cp|mv|install)\b[^;&|]*\/etc\b/,
-  /(?:^|[^0-9])>{1,2}\s*\/etc\b/,
+/** One lasting-privilege rule: what it matches, and how the dialog names it. */
+interface EscalationRule {
+  readonly pattern: RegExp;
+  readonly reason: string;
+}
+
+const ESCALATION_RULES: readonly EscalationRule[] = [
+  { pattern: /\bsudoers\b/, reason: "edits sudoers rules" },
+  { pattern: /\bvisudo\b/, reason: "edits sudoers rules" },
+  { pattern: /\bpam\.d\b/, reason: "edits PAM rules" },
+  { pattern: /\/etc\/(?:passwd|shadow|group|gshadow)\b/, reason: "edits account files" },
+  {
+    pattern: /\b(?:passwd|useradd|usermod|userdel|groupadd|groupdel|gpasswd|chage)\b/,
+    reason: "changes accounts",
+  },
+  { pattern: /\bchmod\b[^;&|]*(?:\+s|\bu\+s\b|\b4[0-7]{3}\b)/, reason: "sets a SUID or SGID bit" },
+  {
+    pattern: /\b(?:chown|setfacl|setcap|chattr)\b/,
+    reason: "changes file ownership, ACLs or capabilities",
+  },
+  { pattern: /\bdd\b[^;&|]*\bof=/, reason: "overwrites a device or file" },
+  { pattern: /\b(?:truncate|shred)\b/, reason: "destroys file contents" },
+  { pattern: /\bsed\b[^;&|]*\s-i/, reason: "rewrites a file in place" },
+  { pattern: /\b(?:tee|cp|mv|install)\b[^;&|]*\/etc\b/, reason: "writes under /etc" },
+  { pattern: /(?:^|[^0-9])>{1,2}\s*\/etc\b/, reason: "writes under /etc" },
 ];
 
 const SYSTEM_PATH = /\/etc\b|\/root\b/;
@@ -182,10 +194,24 @@ export function needsSudoApproval(command: string): boolean {
   return false;
 }
 
+/**
+ * Heuristic: the command can leave lasting root privilege behind. Returns the
+ * short label the confirmation dialog shows, so the user sees which rule
+ * matched instead of every category the gate covers.
+ */
+export function escalationReason(command: string): string | undefined {
+  for (const rule of ESCALATION_RULES) {
+    if (rule.pattern.test(command)) return rule.reason;
+  }
+  if (SYSTEM_PATH.test(command) && !READ_ONLY_COMMAND.test(command)) {
+    return "writes under /etc or /root";
+  }
+  return undefined;
+}
+
 /** Heuristic: the command can leave lasting root privilege behind. */
 export function isEscalation(command: string): boolean {
-  if (ESCALATION_PATTERNS.some((pattern) => pattern.test(command))) return true;
-  return SYSTEM_PATH.test(command) && !READ_ONLY_COMMAND.test(command);
+  return escalationReason(command) !== undefined;
 }
 
 /**
@@ -537,8 +563,9 @@ export default function (pi: ExtensionAPI) {
       };
 
       try {
-        if (isEscalation(command)) {
-          const escalation = await askEscalationConfirm(ctx);
+        const escalationRisk = escalationReason(command);
+        if (escalationRisk !== undefined) {
+          const escalation = await askEscalationConfirm(ctx, escalationRisk);
           if (!escalation.approved) {
             const note =
               escalation.note.length > 0

@@ -158,7 +158,7 @@ type DialogComponent = { handleInput(data: string): void; render?(width: number)
 type DialogFactory = (
   tui: { requestRender(): void; terminal: { rows: number } },
   theme: { fg(color: string, text: string): string },
-  keybindings: Record<string, never>,
+  keybindings: { getKeys(binding: string): string[] },
   done: (value: unknown) => void,
 ) => DialogComponent;
 
@@ -189,7 +189,7 @@ function makeCtx(options: CtxOptions = {}): { ctx: ExtensionToolContext; calls: 
         const component = factory(
           { requestRender: () => {}, terminal: { rows: 40 } },
           { fg: (_color: string, text: string) => text },
-          {},
+          { getKeys: () => [] },
           done,
         );
         void (async () => {

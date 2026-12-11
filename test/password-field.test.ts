@@ -115,6 +115,40 @@ describe("PasswordField", () => {
     assert.ok(line.includes("…"));
   });
 
+  it("takes the printable character out of Kitty CSI-u and modifyOtherKeys input", () => {
+    // Kitty flag 1 reports Shift+letter as CSI-u; xterm modifyOtherKeys as CSI ~.
+    const cases: [string, string][] = [
+      ["\x1b[97:65;2u", "A"],
+      // Without the shifted-key part the base codepoint is all the terminal sent.
+      ["\x1b[97;2u", "a"],
+      ["\x1b[27;2;65~", "A"],
+      ["\x1b[59:58;2u", ":"],
+    ];
+    for (const [sequence, expected] of cases) {
+      const field = new PasswordField();
+      field.handleInput(`pw${sequence}`);
+      assert.deepEqual(field.take(), Buffer.from(`pw${expected}`, "utf8"), sequence);
+    }
+  });
+
+  it("ignores modified keys that are not text", () => {
+    // Ctrl+A, an arrow, and a Super-modified letter must not enter the secret.
+    const field = new PasswordField();
+    field.handleInput("pw\x1b[97;5u\x1b[A\x1b[97;9u");
+    assert.deepEqual(field.take(), Buffer.from("pw", "utf8"));
+  });
+
+  it("drops one code point on CSI-u backspace and shift+backspace", () => {
+    for (const sequence of ["\x1b[127u", "\x1b[127;2u"]) {
+      const field = new PasswordField();
+      field.handleInput("abä");
+      assert.equal(bullets(field), 3);
+      field.handleInput(sequence);
+      assert.equal(bullets(field), 2, sequence);
+      assert.deepEqual(field.take(), Buffer.from("ab", "utf8"), sequence);
+    }
+  });
+
   it("keeps a split escape sequence and a split UTF-8 sequence intact", () => {
     const field = new PasswordField();
     field.handleInput("\x1b[20"); // bracketed-paste start split before its final byte

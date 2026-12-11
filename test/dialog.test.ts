@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
+  approvalHint,
   createApprovalDialog,
   createEscalationDialog,
+  DEFAULT_DIALOG_KEYS,
+  dialogKeys,
+  escalationHints,
+  keyLabel,
   sanitizeForDisplay,
   sanitizeNote,
   type ApprovalDialog,
@@ -21,6 +26,9 @@ const plainTheme: DialogTheme = {
 
 /** pi-tui hides its fake cursor in ESC _pi:…BEL markers inside the text. */
 const plain = (line: string): string => line.replace(/\u001b_pi:[^\u0007]*\u0007/g, "");
+
+/** A framed row's content: the border and the padding it adds are not content. */
+const rowBody = (line: string): string => plain(line).slice(2, -2);
 
 interface Harness {
   dialog: ApprovalDialog;
@@ -668,6 +676,7 @@ describe("EscalationDialog", () => {
     let answer: EscalationAnswer | undefined;
     const dialog = createEscalationDialog({
       theme,
+      reason: "edits sudoers rules",
       done: (value) => {
         answer = value;
       },
@@ -675,14 +684,86 @@ describe("EscalationDialog", () => {
     return { dialog, answer: () => answer };
   }
 
-  it("shows the pi symbol, the red warning, and a preselected Yes", () => {
+  it("draws the same frame as the approval dialog, naming the matched risk", () => {
     const { dialog } = escalation(redTheme);
     const lines = dialog.render(WIDTH);
-    assert.equal(lines[0], "\u03c0 sudo: lasting privilege change");
-    assert.ok(lines.some((line) => line.includes("Run it anyway?")));
-    assert.ok(lines.some((line) => line.includes("\u001b[31m")));
-    assert.ok(lines.some((line) => line.includes("\u2192 Yes")));
-    assert.equal(lines.some((line) => line.includes("optional note")), false);
+    assert.ok(lines[0].startsWith("╭─ "), "the title is a top rule");
+    assert.ok(lines[0].includes("π sudo · lasting privilege change"));
+    assert.ok(lines.at(-1)?.startsWith("╰") && lines.at(-1)?.endsWith("╯"));
+    for (const line of lines) {
+      assert.equal(visibleWidth(line), WIDTH, JSON.stringify(line));
+    }
+    const text = lines.map(plain).join("\n");
+    assert.ok(text.includes("This command edits sudoers rules"), text);
+    assert.ok(text.includes("Run it anyway?"));
+    assert.ok(lines.some((line) => line.includes("\u001b[31m")), "the risk is red");
+    assert.ok(text.includes("→ Yes"));
+    assert.equal(text.includes("optional note"), false);
+    assert.ok(text.includes("│ → Yes") || text.includes("│   → Yes"), "options sit inside the frame");
+  });
+
+  it("wraps the risk and the question at a readable measure", () => {
+    const dialog = createEscalationDialog({
+      theme: plainTheme,
+      reason: "changes file ownership, ACLs or capabilities",
+      done: () => {},
+    });
+    const full =
+      "This command changes file ownership, ACLs or capabilities, which can grant lasting root privilege.";
+    for (const width of [80, 120, 192]) {
+      const lines = dialog.render(width);
+      for (const line of lines) {
+        assert.equal(visibleWidth(line), width, `width ${width}: ${JSON.stringify(line)}`);
+      }
+      const rows = lines.map((line) => ({ body: rowBody(line), raw: plain(line) }));
+      for (const row of rows) {
+        if (/^[╭├╰]/.test(row.raw)) continue; // frame rules are chrome, not body
+        assert.ok(
+          visibleWidth(row.body.trimEnd()) <= 74,
+          `width ${width}: body runs past the measure: ${JSON.stringify(row.body.trimEnd())}`,
+        );
+      }
+      const flat = rows.map((row) => row.body.trim()).filter((row) => row !== "");
+      const start = flat.findIndex((row) => row.startsWith("This command"));
+      const end = flat.indexOf("Run it anyway?");
+      assert.ok(start >= 0 && end > start, `the question follows the risk: ${JSON.stringify(flat)}`);
+      assert.ok(end - start >= 2, `the risk wraps instead of running wide: ${JSON.stringify(flat)}`);
+      assert.equal(flat.slice(start, end).join(" "), full);
+    }
+  });
+
+  it("names the confirmation and denial keys from the keybindings", () => {
+    const keys = dialogKeys({
+      getKeys: (binding) =>
+        ({
+          "tui.select.confirm": ["ctrl+enter"],
+          "tui.select.cancel": ["escape"],
+          "tui.select.up": ["up"],
+          "tui.select.down": ["down"],
+          "tui.editor.cursorLeft": ["left"],
+          "tui.editor.cursorRight": ["right"],
+        })[binding] ?? [],
+    });
+    assert.deepEqual(keys, {
+      confirm: "ctrl+enter",
+      cancel: "esc",
+      up: "↑",
+      down: "↓",
+      left: "←",
+      right: "→",
+    });
+    assert.equal(approvalHint(keys), "↑↓ navigate · ctrl+enter confirm · esc deny");
+    assert.equal(escalationHints(keys).approve, "↑↓ navigate · ctrl+enter confirm · esc deny");
+    assert.equal(
+      escalationHints(keys).decline,
+      "↑↓ navigate · ←→ edit note · ctrl+enter declines · esc denies",
+    );
+    assert.equal(keyLabel("pageUp"), "pgup");
+    assert.equal(keyLabel("shift+backspace"), "shift+backspace");
+  });
+
+  it("falls back to enter and esc when the keybindings resolve nothing", () => {
+    assert.deepEqual(dialogKeys({ getKeys: () => [] }), DEFAULT_DIALOG_KEYS);
   });
 
   it("stacks the options and shows the note field only on the No line", () => {
@@ -695,12 +776,12 @@ describe("EscalationDialog", () => {
     dialog.handleInput("\u001b[B");
     const noLine = plain(dialog.render(WIDTH).find((line) => line.includes("\u2192 No")) ?? "");
     assert.ok(noLine.includes("[ optional note for the model"));
-    assert.ok(noLine.trimEnd().endsWith("]"));
+    assert.ok(rowBody(noLine).trimEnd().endsWith("]"));
 
     dialog.handleInput("because /etc/x is shared");
     const typed = plain(dialog.render(WIDTH).find((line) => line.includes("\u2192 No")) ?? "");
     assert.ok(typed.includes("because /etc/x is shared"));
-    assert.ok(typed.trimEnd().endsWith("]"));
+    assert.ok(rowBody(typed).trimEnd().endsWith("]"));
   });
 
   it("approves on Enter and ignores the note", () => {
@@ -729,7 +810,7 @@ describe("EscalationDialog", () => {
       dialog.render(WIDTH).some((line) => line.includes(CURSOR)),
       true,
     );
-    dialog.handleInput("\t");
+    dialog.handleInput("\u001b[A");
     assert.equal(
       dialog.render(WIDTH).some((line) => line.includes(CURSOR)),
       false,
@@ -738,7 +819,7 @@ describe("EscalationDialog", () => {
 
   it("returns the note only when No was the confirmed option", () => {
     const typed = escalation();
-    typed.dialog.handleInput("\t");
+    typed.dialog.handleInput(DOWN);
     typed.dialog.handleInput("because /etc/x is shared");
     typed.dialog.handleInput("\r");
     assert.deepEqual(typed.answer(), {
@@ -747,21 +828,70 @@ describe("EscalationDialog", () => {
     });
 
     const switched = escalation();
-    switched.dialog.handleInput("\t");
+    switched.dialog.handleInput(DOWN);
     switched.dialog.handleInput("not if you approve");
-    switched.dialog.handleInput("\t");
+    switched.dialog.handleInput(UP);
     switched.dialog.handleInput("\r");
     assert.deepEqual(switched.answer(), { approved: true, note: "" });
   });
 
   it("keeps typed text when toggling back to No", () => {
     const { dialog, answer } = escalation();
-    dialog.handleInput("\t");
+    dialog.handleInput(DOWN);
     dialog.handleInput("kept");
-    dialog.handleInput("\t");
-    dialog.handleInput("\u001b[B");
+    dialog.handleInput(UP);
+    dialog.handleInput(DOWN);
     dialog.handleInput("\r");
     assert.deepEqual(answer(), { approved: false, note: "kept" });
+  });
+
+  it("moves back to Yes with Up, and Left edits the note instead", () => {
+    const { dialog } = escalation();
+    dialog.handleInput(DOWN);
+    assert.ok(dialog.render(WIDTH).some((line) => line.includes("→ No")));
+    dialog.handleInput(UP);
+    assert.ok(
+      dialog.render(WIDTH).some((line) => line.includes("→ Yes")),
+      "Up must return to Yes",
+    );
+
+    // Left and right belong to the note once No is selected: they move its
+    // cursor and never change the selection.
+    const editing = escalation();
+    editing.dialog.handleInput(DOWN);
+    editing.dialog.handleInput("abc");
+    editing.dialog.handleInput("\u001b[D");
+    assert.ok(
+      editing.dialog.render(WIDTH).some((line) => line.includes("→ No")),
+      "Left must not leave No",
+    );
+    editing.dialog.handleInput("X");
+    editing.dialog.handleInput("\r");
+    assert.deepEqual(editing.answer(), { approved: false, note: "abXc" });
+
+    const yes = escalation();
+    yes.dialog.handleInput("\t");
+    assert.ok(
+      yes.dialog.render(WIDTH).some((line) => line.includes("→ Yes")),
+      "Tab must not select No",
+    );
+
+    const no = escalation();
+    no.dialog.handleInput(DOWN);
+    no.dialog.handleInput("\t");
+    assert.ok(
+      no.dialog.render(WIDTH).some((line) => line.includes("→ No")),
+      "Tab must not select Yes",
+    );
+
+    // A swallowed Tab must not reach the note as whitespace either.
+    const note = escalation();
+    note.dialog.handleInput(DOWN);
+    note.dialog.handleInput("ab");
+    note.dialog.handleInput("\t");
+    note.dialog.handleInput("c");
+    note.dialog.handleInput("\r");
+    assert.deepEqual(note.answer(), { approved: false, note: "abc" });
   });
 
   it("moves to No with Down and returns the typed reason", () => {
